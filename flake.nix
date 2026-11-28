@@ -47,6 +47,10 @@
               # https://github.com/golangci/golangci-lint
               golangci-lint
 
+              # task runner and file watcher for local development
+              just
+              entr
+
               self.formatter.${system}
             ];
           };

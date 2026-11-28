@@ -57,19 +57,22 @@ Copy `.env.example` or set environment variables directly:
 
 ## Local Development
 
-Using the included Nix flake dev shell:
+Using the included Nix flake dev shell (which provides `go`, `gotools`, `golangci-lint`, `just`, and `entr`):
 
 ```bash
 nix develop
-REPO_DIR=./tmp-books go run ./cmd/web
+just run          # run the server (defaults REPO_DIR=./tmp-books)
+just watch        # auto-restart on Go/template/static asset changes via entr
 ```
 
-Run tests and linters:
+Format, lint, build, and test:
 
 ```bash
-go test -v -race ./...
-go vet ./...
-golangci-lint run
+just fmt          # gofmt + goimports
+just lint         # go vet + golangci-lint
+just short-test   # fast unit & handler tests (skips Docker-backed Kavita integration tests)
+just test         # full test suite including Kavita integration tests via testcontainers-go
+just build        # build ./bin/kavita-upload-manager
 ```
 
 ## Docker Deployment
