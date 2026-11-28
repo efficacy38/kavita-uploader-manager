@@ -27,6 +27,7 @@ var (
 	ErrNotFound            = errors.New("not found")
 	ErrNotEmpty            = errors.New("directory is not empty")
 	ErrProtectedPath       = errors.New("protected path cannot be modified")
+	ErrMoveIntoSelf        = errors.New("cannot move a directory into itself")
 )
 
 // Entry represents a single file or subdirectory in the Kavita repository.
@@ -396,6 +397,143 @@ func (s *Service) Delete(relPath string) error {
 		return fmt.Errorf("remove entry: %w", err)
 	}
 	return nil
+}
+
+// Rename renames a file or directory at relPath to rawNewName within the same parent directory.
+// File renames must keep an allowed extension.
+func (s *Service) Rename(relPath, rawNewName string) (string, error) {
+	cleanRel, err := normalizeRelPath(relPath)
+	if err != nil {
+		return "", err
+	}
+	if cleanRel == "" {
+		return "", ErrProtectedPath
+	}
+
+	srcPath, err := s.ResolveSafePath(cleanRel)
+	if err != nil {
+		return "", err
+	}
+
+	fi, err := os.Lstat(srcPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+
+	newName, err := sanitizeSingleName(rawNewName)
+	if err != nil {
+		return "", err
+	}
+
+	if !fi.IsDir() && !s.isAllowedExtension(newName) {
+		return "", fmt.Errorf("%w: %s", ErrDisallowedExtension, filepath.Ext(newName))
+	}
+
+	parentRel := path.Dir(cleanRel)
+	if parentRel == "." {
+		parentRel = ""
+	}
+
+	newRel := newName
+	if parentRel != "" {
+		newRel = path.Join(parentRel, newName)
+	}
+	if newRel == cleanRel {
+		return newRel, nil
+	}
+
+	dstPath, err := s.ResolveSafePath(newRel)
+	if err != nil {
+		return "", err
+	}
+
+	if _, err := os.Lstat(dstPath); err == nil {
+		return "", ErrAlreadyExists
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	if err := os.Rename(srcPath, dstPath); err != nil {
+		return "", fmt.Errorf("rename entry: %w", err)
+	}
+	return newRel, nil
+}
+
+// Move moves a file or directory at srcRel into the existing directory dstDirRel
+// (an empty dstDirRel moves the entry into the repository root).
+func (s *Service) Move(srcRel, dstDirRel string) (string, error) {
+	cleanSrc, err := normalizeRelPath(srcRel)
+	if err != nil {
+		return "", err
+	}
+	if cleanSrc == "" {
+		return "", ErrProtectedPath
+	}
+
+	cleanDstDir, err := normalizeRelPath(dstDirRel)
+	if err != nil {
+		return "", err
+	}
+
+	srcPath, err := s.ResolveSafePath(cleanSrc)
+	if err != nil {
+		return "", err
+	}
+	dstDirPath, err := s.ResolveSafePath(cleanDstDir)
+	if err != nil {
+		return "", err
+	}
+
+	srcInfo, err := os.Lstat(srcPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+
+	dstDirInfo, err := os.Stat(dstDirPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	if !dstDirInfo.IsDir() {
+		return "", ErrInvalidPath
+	}
+
+	if srcInfo.IsDir() && isWithin(srcPath, dstDirPath) {
+		return "", ErrMoveIntoSelf
+	}
+
+	baseName := path.Base(cleanSrc)
+	dstRel := baseName
+	if cleanDstDir != "" {
+		dstRel = path.Join(cleanDstDir, baseName)
+	}
+	if dstRel == cleanSrc {
+		return dstRel, nil
+	}
+
+	dstPath, err := s.ResolveSafePath(dstRel)
+	if err != nil {
+		return "", err
+	}
+
+	if _, err := os.Lstat(dstPath); err == nil {
+		return "", ErrAlreadyExists
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	if err := os.Rename(srcPath, dstPath); err != nil {
+		return "", fmt.Errorf("move entry: %w", err)
+	}
+	return dstRel, nil
 }
 
 func (s *Service) isAllowedExtension(filename string) bool {

@@ -227,3 +227,134 @@ func TestListSortingAndDirLifecycle(t *testing.T) {
 		t.Errorf("expected ErrProtectedPath for tempDir, got %v", err)
 	}
 }
+
+func TestRenameFileAndDirectory(t *testing.T) {
+	svc := newTestService(t, 0)
+
+	if _, err := svc.CreateDir("", "Manga"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveStream("Manga", "vol1.cbz", strings.NewReader("data"), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveStream("Manga", "vol2.cbz", strings.NewReader("data2"), false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rename file within subfolder
+	newRel, err := svc.Rename("Manga/vol1.cbz", "Vol 01.cbz")
+	if err != nil {
+		t.Fatalf("Rename file failed: %v", err)
+	}
+	if newRel != "Manga/Vol 01.cbz" {
+		t.Errorf("newRel = %q, want Manga/Vol 01.cbz", newRel)
+	}
+
+	// Disallowed extension on file rename
+	if _, err := svc.Rename("Manga/Vol 01.cbz", "Vol 01.txt"); !errors.Is(err, ErrDisallowedExtension) {
+		t.Errorf("expected ErrDisallowedExtension, got %v", err)
+	}
+
+	// Collision with existing file
+	if _, err := svc.Rename("Manga/Vol 01.cbz", "vol2.cbz"); !errors.Is(err, ErrAlreadyExists) {
+		t.Errorf("expected ErrAlreadyExists, got %v", err)
+	}
+
+	// Invalid name containing path separator
+	if _, err := svc.Rename("Manga/Vol 01.cbz", "../evil.cbz"); !errors.Is(err, ErrInvalidName) {
+		t.Errorf("expected ErrInvalidName, got %v", err)
+	}
+
+	// Rename non-empty directory
+	dirRel, err := svc.Rename("Manga", "Comics")
+	if err != nil {
+		t.Fatalf("Rename dir failed: %v", err)
+	}
+	if dirRel != "Comics" {
+		t.Errorf("dirRel = %q, want Comics", dirRel)
+	}
+	if _, err := os.Stat(filepath.Join(svc.RootDir(), "Comics", "Vol 01.cbz")); err != nil {
+		t.Errorf("expected child book inside renamed dir: %v", err)
+	}
+
+	// Protected paths cannot be renamed
+	if _, err := svc.Rename("", "newroot"); !errors.Is(err, ErrProtectedPath) {
+		t.Errorf("expected ErrProtectedPath for root, got %v", err)
+	}
+	if _, err := svc.Rename(".uploads-tmp", "other"); !errors.Is(err, ErrProtectedPath) {
+		t.Errorf("expected ErrProtectedPath for tempDir, got %v", err)
+	}
+}
+
+func TestMoveFileAndDirectory(t *testing.T) {
+	svc := newTestService(t, 0)
+
+	if _, err := svc.CreateDir("", "Manga"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateDir("Manga", "OnePiece"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateDir("", "Archive"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveStream("", "ch1.cbz", strings.NewReader("c1"), false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Move file into nested subfolder
+	moved, err := svc.Move("ch1.cbz", "Manga/OnePiece")
+	if err != nil {
+		t.Fatalf("Move into subfolder failed: %v", err)
+	}
+	if moved != "Manga/OnePiece/ch1.cbz" {
+		t.Errorf("moved = %q, want Manga/OnePiece/ch1.cbz", moved)
+	}
+
+	// Move file back up to root
+	moved, err = svc.Move("Manga/OnePiece/ch1.cbz", "")
+	if err != nil {
+		t.Fatalf("Move to root failed: %v", err)
+	}
+	if moved != "ch1.cbz" {
+		t.Errorf("moved = %q, want ch1.cbz", moved)
+	}
+
+	// Cannot move a directory into itself or its descendant
+	if _, err := svc.Move("Manga", "Manga"); !errors.Is(err, ErrMoveIntoSelf) {
+		t.Errorf("expected ErrMoveIntoSelf for self move, got %v", err)
+	}
+	if _, err := svc.Move("Manga", "Manga/OnePiece"); !errors.Is(err, ErrMoveIntoSelf) {
+		t.Errorf("expected ErrMoveIntoSelf for descendant move, got %v", err)
+	}
+
+	// Move directory into sibling folder
+	moved, err = svc.Move("Manga/OnePiece", "Archive")
+	if err != nil {
+		t.Fatalf("Move dir into sibling failed: %v", err)
+	}
+	if moved != "Archive/OnePiece" {
+		t.Errorf("moved = %q, want Archive/OnePiece", moved)
+	}
+
+	// Moving into a non-directory fails
+	if _, err := svc.Move("Archive/OnePiece", "ch1.cbz"); !errors.Is(err, ErrInvalidPath) {
+		t.Errorf("expected ErrInvalidPath moving into file, got %v", err)
+	}
+
+	// Duplicate collision fails
+	if _, err := svc.SaveStream("Archive", "ch1.cbz", strings.NewReader("dup"), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Move("ch1.cbz", "Archive"); !errors.Is(err, ErrAlreadyExists) {
+		t.Errorf("expected ErrAlreadyExists on collision, got %v", err)
+	}
+
+	// Moving above/outside REPO_DIR must be rejected
+	if _, err := svc.Move("ch1.cbz", ".."); !errors.Is(err, ErrInvalidPath) {
+		t.Errorf("expected ErrInvalidPath moving to .., got %v", err)
+	}
+	if _, err := svc.Move("Archive/ch1.cbz", "../../outside"); !errors.Is(err, ErrInvalidPath) {
+		t.Errorf("expected ErrInvalidPath escaping root, got %v", err)
+	}
+}
