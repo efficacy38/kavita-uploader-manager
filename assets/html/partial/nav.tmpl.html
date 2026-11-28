@@ -1,0 +1,16 @@
+{{define "nav"}}
+<header class="topbar">
+    <div class="container topbar-inner">
+        <a class="brand" href="/">
+            <img src="/static/img/favicon.svg" alt="" width="24" height="24">
+            <span>Kavita Upload Manager</span>
+        </a>
+        {{if .KavitaEnabled}}
+        <form method="POST" action="/scan" class="scan-form">
+            <input type="hidden" name="dir" value="{{.CurrentDir}}">
+            <button type="submit" class="btn btn-secondary">Scan Kavita Now</button>
+        </form>
+        {{end}}
+    </div>
+</header>
+{{end}}

@@ -1,0 +1,143 @@
+{{define "title"}}Dashboard{{end}}
+
+{{define "main"}}
+<section class="card">
+    <div class="card-toolbar">
+        <div class="toolbar-left">
+            <nav class="breadcrumbs" aria-label="Folder navigation">
+                <a class="breadcrumb-drop" href="/" data-drop-dir="">Root</a>
+                {{range .Breadcrumbs}}
+                    <span class="sep">/</span>
+                    <a class="breadcrumb-drop" href="/?dir={{.Path}}" data-drop-dir="{{.Path}}">{{.Name}}</a>
+                {{end}}
+            </nav>
+            <div class="stats">
+                <span>{{.FolderCount}} folder{{if ne .FolderCount 1}}s{{end}}</span>
+                <span>&middot;</span>
+                <span>{{.FileCount}} book{{if ne .FileCount 1}}s{{end}}</span>
+                <span>&middot;</span>
+                <span>{{humanSize .TotalSize}}</span>
+            </div>
+        </div>
+        {{template "upload" .}}
+    </div>
+
+    <form id="move-form" method="POST" action="/move" hidden>
+        <input type="hidden" name="dir" value="{{.CurrentDir}}">
+        <input type="hidden" id="move-source" name="source" value="">
+        <input type="hidden" id="move-dest" name="dest" value="">
+    </form>
+
+    {{if or .HasParent .Entries}}
+    <div class="table-wrap">
+        <table class="file-table" data-current-dir="{{.CurrentDir}}">
+            <thead>
+                <tr>
+                    <th>
+                        <a href="/?dir={{.CurrentDir}}&sort=name&order={{nextOrder "name" .SortBy .Order}}">
+                            Name {{sortArrow "name" .SortBy .Order}}
+                        </a>
+                    </th>
+                    <th class="col-size">Size</th>
+                    <th class="col-date">
+                        <a href="/?dir={{.CurrentDir}}&sort=date&order={{nextOrder "date" .SortBy .Order}}">
+                            Upload Date {{sortArrow "date" .SortBy .Order}}
+                        </a>
+                    </th>
+                    <th class="col-actions">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {{if .HasParent}}
+                <tr class="parent-row" data-drop-dir="{{.ParentDir}}">
+                    <td class="col-name">
+                        <span class="drag-handle drag-handle-placeholder" aria-hidden="true"></span>
+                        <a class="entry-link entry-dir" href="{{if .ParentDir}}/?dir={{.ParentDir}}{{else}}/{{end}}">
+                            <svg class="entry-icon entry-icon-dir" viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+                                <path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.2a1.5 1.5 0 0 1 1.15.54l.8.96H16a1.5 1.5 0 0 1 1.5 1.5v7.5A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5v-9Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                            </svg>
+                            <span>..</span>
+                        </a>
+                    </td>
+                    <td class="col-size num">&mdash;</td>
+                    <td class="col-date num">&mdash;</td>
+                    <td class="col-actions"></td>
+                </tr>
+                {{end}}
+                {{range .Entries}}
+                <tr
+                    draggable="true"
+                    data-entry-path="{{.RelPath}}"
+                    data-entry-name="{{.Name}}"
+                    data-entry-dir="{{.IsDir}}"
+                    {{if .IsDir}}data-drop-dir="{{.RelPath}}"{{end}}
+                >
+                    <td class="col-name">
+                        <span class="drag-handle" title="Drag to move" aria-hidden="true">&#8942;&#8942;</span>
+                        {{if .IsDir}}
+                        <a class="entry-link entry-dir" href="/?dir={{.RelPath}}">
+                            <svg class="entry-icon entry-icon-dir" viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+                                <path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.2a1.5 1.5 0 0 1 1.15.54l.8.96H16a1.5 1.5 0 0 1 1.5 1.5v7.5A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5v-9Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                            </svg>
+                            <span>{{.Name}}</span>
+                        </a>
+                        {{else}}
+                        <span class="entry-file">
+                            <svg class="entry-icon entry-icon-book" viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+                                <path d="M4.5 3.5h8.25A2.25 2.25 0 0 1 15 5.75V16.5H6a1.5 1.5 0 0 0-1.5 1.5V3.5Z" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                                <path d="M4.5 14.5H15M7.5 7h4.5M7.5 10h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                            </svg>
+                            <span>{{.Name}}</span>
+                        </span>
+                        {{end}}
+                    </td>
+                    <td class="col-size num">{{if .IsDir}}&mdash;{{else}}{{humanSize .Size}}{{end}}</td>
+                    <td class="col-date num">{{formatDate .ModTime}}</td>
+                    <td class="col-actions">
+                        <div class="action-group">
+                            <details class="rename-menu">
+                                <summary class="btn btn-secondary btn-sm">Rename</summary>
+                                <form method="POST" action="/rename" class="rename-popover">
+                                    <input type="hidden" name="dir" value="{{$.CurrentDir}}">
+                                    <input type="hidden" name="target" value="{{.RelPath}}">
+                                    <input
+                                        type="text"
+                                        name="new_name"
+                                        value="{{.Name}}"
+                                        required
+                                        autocomplete="off"
+                                        aria-label="New name for {{.Name}}"
+                                    >
+                                    <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                                </form>
+                            </details>
+                            <form method="POST" action="/delete" class="inline-form">
+                                <input type="hidden" name="dir" value="{{$.CurrentDir}}">
+                                <input type="hidden" name="target" value="{{.RelPath}}">
+                                <button
+                                    type="submit"
+                                    class="btn btn-danger btn-sm"
+                                    data-confirm="Delete {{.Name}}?"
+                                >Delete</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {{end}}
+                {{if not .Entries}}
+                <tr>
+                    <td colspan="4" class="empty-state">
+                        This folder is empty. Use Upload Books or New Folder above to add content.
+                    </td>
+                </tr>
+                {{end}}
+            </tbody>
+        </table>
+    </div>
+    {{else}}
+    <div class="empty-state">
+        <p>This folder is empty. Use Upload Books or New Folder above to add content.</p>
+    </div>
+    {{end}}
+</section>
+{{end}}
