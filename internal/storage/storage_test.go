@@ -1,0 +1,229 @@
+package storage
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func newTestService(t *testing.T, maxFileSize int64) *Service {
+	t.Helper()
+	root := t.TempDir()
+	tmp := filepath.Join(root, ".uploads-tmp")
+	svc, err := New(root, tmp, []string{".epub", ".pdf", ".cbz"}, false, maxFileSize)
+	if err != nil {
+		t.Fatalf("storage.New failed: %v", err)
+	}
+	return svc
+}
+
+func assertTempDirEmpty(t *testing.T, tempDir string) {
+	t.Helper()
+	entries, err := os.ReadDir(tempDir)
+	if err != nil {
+		t.Fatalf("read temp dir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected temp dir to be empty, found %d leftover file(s)", len(entries))
+	}
+}
+
+func TestStartupCleansStaleTempFiles(t *testing.T) {
+	root := t.TempDir()
+	tmp := filepath.Join(root, ".uploads-tmp")
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(tmp, "upload-stale123")
+	if err := os.WriteFile(stale, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc, err := New(root, tmp, []string{".epub"}, false, 0)
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	assertTempDirEmpty(t, svc.TempDir())
+}
+
+func TestResolveSafePathRejectsTraversalAndSymlinks(t *testing.T) {
+	svc := newTestService(t, 0)
+
+	// Create an external directory and symlink inside root pointing outside.
+	outside := t.TempDir()
+	escapeLink := filepath.Join(svc.RootDir(), "escape")
+	if err := os.Symlink(outside, escapeLink); err != nil {
+		t.Fatalf("symlink failed: %v", err)
+	}
+
+	badPaths := []string{
+		"../secret.epub",
+		"manga/../../etc/passwd",
+		"/etc/passwd",
+		"foo\x00bar",
+		".uploads-tmp",
+		".uploads-tmp/file.epub",
+		"escape",
+		"escape/book.epub",
+	}
+
+	for _, p := range badPaths {
+		if _, err := svc.ResolveSafePath(p); err == nil {
+			t.Errorf("ResolveSafePath(%q) succeeded, expected error", p)
+		}
+	}
+
+	if got, err := svc.ResolveSafePath(""); err != nil || got != svc.RootDir() {
+		t.Errorf("ResolveSafePath(\"\") = (%q, %v), want (%q, nil)", got, err, svc.RootDir())
+	}
+}
+
+func TestSaveStreamSuccessAndPipeStreaming(t *testing.T) {
+	svc := newTestService(t, 0)
+
+	// Stream 2 MiB through an io.Pipe so the data is never held as a single slice in memory.
+	const totalBytes = 2 * 1024 * 1024
+	pr, pw := io.Pipe()
+	go func() {
+		chunk := bytes.Repeat([]byte("A"), 16*1024)
+		for written := 0; written < totalBytes; written += len(chunk) {
+			if _, err := pw.Write(chunk); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+		}
+		_ = pw.Close()
+	}()
+
+	entry, err := svc.SaveStream("", "One Piece Vol 1.cbz", pr, false)
+	if err != nil {
+		t.Fatalf("SaveStream failed: %v", err)
+	}
+	if entry.Name != "One Piece Vol 1.cbz" || entry.Size != totalBytes {
+		t.Errorf("unexpected entry: %+v", entry)
+	}
+	assertTempDirEmpty(t, svc.TempDir())
+
+	// Duplicate without overwrite must fail cleanly.
+	_, err = svc.SaveStream("", "One Piece Vol 1.cbz", strings.NewReader("new"), false)
+	if !errors.Is(err, ErrAlreadyExists) {
+		t.Errorf("expected ErrAlreadyExists, got %v", err)
+	}
+	assertTempDirEmpty(t, svc.TempDir())
+
+	// Duplicate with overwrite=true replaces file.
+	entry, err = svc.SaveStream("", "One Piece Vol 1.cbz", strings.NewReader("replaced"), true)
+	if err != nil {
+		t.Fatalf("SaveStream overwrite failed: %v", err)
+	}
+	if entry.Size != int64(len("replaced")) {
+		t.Errorf("expected overwritten size %d, got %d", len("replaced"), entry.Size)
+	}
+	assertTempDirEmpty(t, svc.TempDir())
+}
+
+func TestSaveStreamEnforcesExtensionsAndMaxSizeAndCleanup(t *testing.T) {
+	svc := newTestService(t, 1024) // 1 KiB limit
+
+	// Disallowed extension
+	if _, err := svc.SaveStream("", "notes.txt", strings.NewReader("hello"), false); !errors.Is(err, ErrDisallowedExtension) {
+		t.Errorf("expected ErrDisallowedExtension, got %v", err)
+	}
+	assertTempDirEmpty(t, svc.TempDir())
+
+	// Exceeds max size
+	oversize := bytes.NewReader(bytes.Repeat([]byte("x"), 2048))
+	if _, err := svc.SaveStream("", "big.epub", oversize, false); !errors.Is(err, ErrFileTooLarge) {
+		t.Errorf("expected ErrFileTooLarge, got %v", err)
+	}
+	assertTempDirEmpty(t, svc.TempDir())
+
+	// Reader error mid-stream cleans up temp file
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write([]byte("partial"))
+		_ = pw.CloseWithError(errors.New("network disconnect"))
+	}()
+	if _, err := svc.SaveStream("", "interrupted.pdf", pr, false); err == nil {
+		t.Errorf("expected error on interrupted stream, got nil")
+	}
+	assertTempDirEmpty(t, svc.TempDir())
+}
+
+func TestListSortingAndDirLifecycle(t *testing.T) {
+	svc := newTestService(t, 0)
+
+	// Create series folders
+	if _, err := svc.CreateDir("", "Manga"); err != nil {
+		t.Fatalf("CreateDir Manga failed: %v", err)
+	}
+	if _, err := svc.CreateDir("Manga", "Berserk"); err != nil {
+		t.Fatalf("CreateDir Berserk failed: %v", err)
+	}
+
+	// Save two books with distinct timestamps
+	if _, err := svc.SaveStream("", "beta.epub", strings.NewReader("b"), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveStream("", "alpha.pdf", strings.NewReader("a"), false); err != nil {
+		t.Fatal(err)
+	}
+
+	older := time.Now().Add(-2 * time.Hour)
+	newer := time.Now().Add(-1 * time.Hour)
+	_ = os.Chtimes(filepath.Join(svc.RootDir(), "alpha.pdf"), older, older)
+	_ = os.Chtimes(filepath.Join(svc.RootDir(), "beta.epub"), newer, newer)
+
+	// Default date desc: directories first, then newest file first
+	entries, err := svc.List("", "date", "desc")
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 entries (hiding .uploads-tmp), got %d: %+v", len(entries), entries)
+	}
+	if entries[0].Name != "Manga" || !entries[0].IsDir {
+		t.Errorf("expected Manga dir first, got %+v", entries[0])
+	}
+	if entries[1].Name != "beta.epub" || entries[2].Name != "alpha.pdf" {
+		t.Errorf("expected beta.epub then alpha.pdf for date desc, got %s then %s", entries[1].Name, entries[2].Name)
+	}
+
+	// Name asc: directories first, then alpha.pdf then beta.epub
+	entries, err = svc.List("", "name", "asc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries[1].Name != "alpha.pdf" || entries[2].Name != "beta.epub" {
+		t.Errorf("expected alpha.pdf then beta.epub for name asc, got %s then %s", entries[1].Name, entries[2].Name)
+	}
+
+	// Non-empty directory deletion must fail
+	if err := svc.Delete("Manga"); !errors.Is(err, ErrNotEmpty) {
+		t.Errorf("expected ErrNotEmpty for Manga, got %v", err)
+	}
+
+	// Empty directory and file deletion succeed
+	if err := svc.Delete("Manga/Berserk"); err != nil {
+		t.Errorf("Delete empty dir failed: %v", err)
+	}
+	if err := svc.Delete("Manga"); err != nil {
+		t.Errorf("Delete now-empty dir failed: %v", err)
+	}
+	if err := svc.Delete("alpha.pdf"); err != nil {
+		t.Errorf("Delete file failed: %v", err)
+	}
+
+	// Root & tempDir deletion must be rejected
+	if err := svc.Delete(""); !errors.Is(err, ErrProtectedPath) {
+		t.Errorf("expected ErrProtectedPath for root, got %v", err)
+	}
+	if err := svc.Delete(".uploads-tmp"); !errors.Is(err, ErrProtectedPath) {
+		t.Errorf("expected ErrProtectedPath for tempDir, got %v", err)
+	}
+}
