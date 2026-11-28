@@ -34,3 +34,7 @@ go.work.sum
 # .vscode/
 
 .direnv
+bin/
+books/
+tmp-books/
+
