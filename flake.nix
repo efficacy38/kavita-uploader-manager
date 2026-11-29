@@ -1,5 +1,5 @@
 {
-  description = "A Nix-flake-based Go development environment";
+  description = "Kavita Upload Manager - lightweight web dashboard for uploading and managing books in a Kavita repository";
 
   inputs.nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.1"; # unstable Nixpkgs
 
@@ -15,6 +15,12 @@
         "aarch64-darwin"
       ];
 
+      # Private overlay used for devShells so downstream NixOS configs applying
+      # overlays.default do not override pkgs.go globally.
+      devGoOverlay = final: _prev: {
+        go = final."go_1_${toString goVersion}";
+      };
+
       forEachSupportedSystem =
         f:
         inputs.nixpkgs.lib.genAttrs supportedSystems (
@@ -23,22 +29,60 @@
             inherit system;
             pkgs = import inputs.nixpkgs {
               inherit system;
-              overlays = [ inputs.self.overlays.default ];
+              overlays = [
+                devGoOverlay
+                self.overlays.default
+              ];
             };
           }
         );
     in
     {
-      overlays.default = final: prev: {
-        go = final."go_1_${toString goVersion}";
+      overlays = {
+        kavita-upload-manager = final: _prev: {
+          kavita-upload-manager = final.callPackage ./nix/package.nix {
+            go = final."go_1_${toString goVersion}";
+          };
+        };
+        default = self.overlays.kavita-upload-manager;
       };
+
+      packages = forEachSupportedSystem (
+        { pkgs, ... }:
+        {
+          kavita-upload-manager = pkgs.kavita-upload-manager;
+          default = pkgs.kavita-upload-manager;
+        }
+      );
+
+      apps = forEachSupportedSystem (
+        { pkgs, system }:
+        let
+          pkg = self.packages.${system}.kavita-upload-manager;
+        in
+        {
+          kavita-upload-manager = {
+            type = "app";
+            program = pkgs.lib.getExe pkg;
+            inherit (pkg) meta;
+          };
+          default = self.apps.${system}.kavita-upload-manager;
+        }
+      );
+
+      checks = forEachSupportedSystem (
+        { system, ... }:
+        {
+          kavita-upload-manager = self.packages.${system}.kavita-upload-manager;
+        }
+      );
 
       devShells = forEachSupportedSystem (
         { pkgs, system }:
         {
           default = pkgs.mkShellNoCC {
             packages = with pkgs; [
-              # go (version is specified by overlay)
+              # go (version is specified by devGoOverlay)
               go
 
               # goimports, godoc, etc.

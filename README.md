@@ -75,6 +75,16 @@ just test         # full test suite including Kavita integration tests via testc
 just build        # build ./bin/kavita-upload-manager
 ```
 
+## Nix Flake
+
+Build or run directly with Nix flakes:
+
+```bash
+nix build                                  # builds ./result/bin/kavita-upload-manager and runs Go unit/handler tests
+REPO_DIR=./tmp-books nix run               # runs kavita-upload-manager directly
+nix flake check                            # verifies flake outputs and checks
+```
+
 ## Docker Deployment
 
 ```bash
