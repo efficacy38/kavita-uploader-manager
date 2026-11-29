@@ -70,10 +70,18 @@
         }
       );
 
+      nixosModules = {
+        kavita-upload-manager = import ./nix/module.nix { inherit self; };
+        default = self.nixosModules.kavita-upload-manager;
+      };
+
       checks = forEachSupportedSystem (
-        { system, ... }:
+        { pkgs, system }:
         {
           kavita-upload-manager = self.packages.${system}.kavita-upload-manager;
+        }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          nixos-integration = import ./nix/nixos-test.nix { inherit pkgs self; };
         }
       );
 

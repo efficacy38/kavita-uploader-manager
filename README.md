@@ -75,14 +75,54 @@ just test         # full test suite including Kavita integration tests via testc
 just build        # build ./bin/kavita-upload-manager
 ```
 
-## Nix Flake
+## Nix Flake & NixOS Module
 
-Build or run directly with Nix flakes:
+Build, run, or verify directly with Nix flakes:
 
 ```bash
-nix build                                  # builds ./result/bin/kavita-upload-manager and runs Go unit/handler tests
-REPO_DIR=./tmp-books nix run               # runs kavita-upload-manager directly
-nix flake check                            # verifies flake outputs and checks
+nix build                                                 # builds ./result/bin/kavita-upload-manager and runs Go unit/handler tests
+REPO_DIR=./tmp-books nix run                              # runs kavita-upload-manager directly
+nix build .#checks.x86_64-linux.nixos-integration -L      # runs the end-to-end NixOS VM integration test with Kavita
+nix flake check                                           # verifies flake outputs, package tests, and NixOS integration test
+```
+
+### NixOS Service Module
+
+Import `nixosModules.default` in your NixOS configuration. Enable `kavita.enable = true` to also run a self-bootstrapped `kavita.service` that shares `/srv/kavita` and `kavita:kavita` without touching `/var/lib/kavita/config/appsettings.json`:
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    kavita-uploader-manager.url = "github:<owner>/kavita-uploader-manager";
+  };
+
+  outputs = { nixpkgs, kavita-uploader-manager, ... }: {
+    nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        kavita-uploader-manager.nixosModules.default
+        {
+          services.kavita-upload-manager = {
+            enable = true;
+            port = 8080;
+            repoDir = "/srv/kavita";
+
+            # Optional HTTP Basic Auth (secret loaded via systemd LoadCredential)
+            adminUser = "admin";
+            adminPasswordFile = "/run/secrets/kavita-upload-manager-pass";
+
+            # Optional Kavita API scan trigger (secret loaded via systemd LoadCredential)
+            kavitaApiKeyFile = "/run/secrets/kavita-api-key";
+
+            # Optional self-bootstrapped Kavita server (does not overwrite appsettings.json)
+            kavita.enable = true;
+          };
+        }
+      ];
+    };
+  };
+}
 ```
 
 ## Docker Deployment
